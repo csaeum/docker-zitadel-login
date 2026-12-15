@@ -1,0 +1,145 @@
+# ========================================
+# Zitadel (zentraler Login / IdP) - docker-compose.yml - START
+# TLS terminiert das zentrale Traefik. Zitadel laeuft dahinter und spricht
+# gRPC(-web) -> deshalb h2c (HTTP/2 cleartext) zum Backend.
+# ========================================
+
+services:
+  # ========================================
+  # Zitadel (IdP / OIDC-Provider / Traefik-Einstieg)
+  # ========================================
+  zitadel:
+    # Tag VOR dem Deploy gegen die aktuelle stable pruefen/pinnen:
+    #   https://github.com/zitadel/zitadel/releases
+    image: ghcr.io/zitadel/zitadel:v2.71.9
+    container_name: ${COMPOSE_PROJECT_NAME}
+    # start-from-init: legt DB-Schema + erste Instanz an (idempotent bei vorhandener DB).
+    # --tlsMode external: TLS macht Traefik, Zitadel erzeugt aber https-URLs.
+    # --steps:            eigene Org + Admin statt Default (zitadel-admin@zitadel.localhost).
+    command: 'start-from-init --masterkeyFromEnv --tlsMode external --steps /firstinstance.yaml'
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      - TZ=${TIMEZONE}
+      # --- Externe Erreichbarkeit (fest im OIDC-Issuer eingebrannt!) ---
+      - ZITADEL_EXTERNALDOMAIN=${ZITADEL_EXTERNALDOMAIN}
+      - ZITADEL_EXTERNALPORT=443
+      - ZITADEL_EXTERNALSECURE=true
+      - ZITADEL_MASTERKEY=${ZITADEL_MASTERKEY}
+      # --- SMTP / Mailversand (DefaultInstance -> greift beim Erst-Init) ---
+      # Werte stehen in der .env. SMTP gehoert NUR an DefaultInstance, nicht FirstInstance.
+      - ZITADEL_DEFAULTINSTANCE_SMTPCONFIGURATION_SMTP_HOST=${SMTP_HOST}
+      - ZITADEL_DEFAULTINSTANCE_SMTPCONFIGURATION_SMTP_USER=${SMTP_USER}
+      - ZITADEL_DEFAULTINSTANCE_SMTPCONFIGURATION_SMTP_PASSWORD=${SMTP_PASSWORD}
+      - ZITADEL_DEFAULTINSTANCE_SMTPCONFIGURATION_TLS=${SMTP_TLS}
+      - ZITADEL_DEFAULTINSTANCE_SMTPCONFIGURATION_FROM=${SMTP_FROM}
+      - ZITADEL_DEFAULTINSTANCE_SMTPCONFIGURATION_FROMNAME=${SMTP_FROMNAME}
+      - ZITADEL_DEFAULTINSTANCE_SMTPCONFIGURATION_REPLYTOADDRESS=${SMTP_REPLYTO}
+      # --- Datenbank (eigener Postgres-Container, isoliert) ---
+      - ZITADEL_DATABASE_POSTGRES_HOST=${COMPOSE_PROJECT_NAME}-db
+      - ZITADEL_DATABASE_POSTGRES_PORT=5432
+      - ZITADEL_DATABASE_POSTGRES_DATABASE=${PG_DATABASE}
+      - ZITADEL_DATABASE_POSTGRES_USER_USERNAME=${PG_USER}
+      - ZITADEL_DATABASE_POSTGRES_USER_PASSWORD=${PG_PASSWORD}
+      - ZITADEL_DATABASE_POSTGRES_USER_SSL_MODE=disable
+      - ZITADEL_DATABASE_POSTGRES_ADMIN_USERNAME=${PG_USER}
+      - ZITADEL_DATABASE_POSTGRES_ADMIN_PASSWORD=${PG_PASSWORD}
+      - ZITADEL_DATABASE_POSTGRES_ADMIN_SSL_MODE=disable
+    networks:
+      - default
+      - ${PROXY_NETWORK}
+    restart: ${RESTART}
+    volumes:
+      - ./configs/firstinstance.yaml:/firstinstance.yaml:ro
+      - /etc/localtime:/etc/localtime:ro
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    labels:
+      # ----- Self-Healing -----
+      - autoheal=true
+      - autoheal.stop.timeout=10
+      # ----- Traefik -----
+      - traefik.enable=true
+      - traefik.docker.network=${PROXY_NETWORK}
+      # HTTP-Router (-> HTTPS Redirect)
+      - traefik.http.routers.${COMPOSE_PROJECT_NAME}-http.rule=${HOSTRULE}
+      - traefik.http.routers.${COMPOSE_PROJECT_NAME}-http.entrypoints=web-http
+      - traefik.http.routers.${COMPOSE_PROJECT_NAME}-http.middlewares=redirect-to-https@file
+      # HTTPS-Router
+      - traefik.http.routers.${COMPOSE_PROJECT_NAME}.rule=${HOSTRULE}
+      - traefik.http.routers.${COMPOSE_PROJECT_NAME}.entrypoints=websecure-https
+      - traefik.http.routers.${COMPOSE_PROJECT_NAME}.tls.certresolver=letsEncrypt
+      - traefik.http.routers.${COMPOSE_PROJECT_NAME}.tls.options=modern@file
+      - traefik.http.routers.${COMPOSE_PROJECT_NAME}.middlewares=security-headers@file
+      # Service: gRPC(-web) -> h2c (HTTP/2 cleartext) zwingend, sonst haengt die Console!
+      - traefik.http.services.${COMPOSE_PROJECT_NAME}.loadbalancer.server.port=8080
+      - traefik.http.services.${COMPOSE_PROJECT_NAME}.loadbalancer.server.scheme=h2c
+      - traefik.http.services.${COMPOSE_PROJECT_NAME}.loadbalancer.passHostHeader=true
+
+  # ========================================
+  # Postgres (nur fuer Zitadel, isoliert von cf-postgres)
+  # ========================================
+  db:
+    image: postgres:16-alpine
+    container_name: ${COMPOSE_PROJECT_NAME}-db
+    environment:
+      - POSTGRES_USER=${PG_USER}
+      - POSTGRES_PASSWORD=${PG_PASSWORD}
+      - POSTGRES_DB=${PG_DATABASE}
+      - TZ=${TIMEZONE}
+    networks:
+      default:
+        aliases:
+          - ${COMPOSE_PROJECT_NAME}-db
+    restart: ${RESTART}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${PG_USER} -d ${PG_DATABASE}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    labels:
+      # Self-Healing (DB braucht laengeren Stop-Timeout fuer sauberes Herunterfahren)
+      - autoheal=true
+      - autoheal.stop.timeout=30
+      # DB-Backup via zentralem shyim/docker-backup Daemon (taeglich 03:00, 5-Feld-Cron)
+      - docker-backup.enable=true
+      - docker-backup.db.type=postgres
+      - docker-backup.db.schedule=0 3 * * *
+      - docker-backup.db.retention=7
+    volumes:
+      - db-data:/var/lib/postgresql/data
+
+# ========================================
+# Networks
+# ========================================
+networks:
+  default:
+    driver: bridge
+  traefik_proxy_network:
+    external: true
+    name: ${PROXY_NETWORK}
+
+# ========================================
+# Volumes (named volume mit bind-Device -> Daten liegen im ./volumes Ordner)
+# Hinweis: ${PWD} -> compose IMMER aus diesem Stack-Verzeichnis starten.
+# ========================================
+volumes:
+  db-data:
+    driver: local
+    driver_opts:
+      device: ${PWD}/volumes/db
+      o: bind
+      type: none
+# ========================================
+# Zitadel (zentraler Login / IdP) - docker-compose.yml - ENDE
+# ========================================

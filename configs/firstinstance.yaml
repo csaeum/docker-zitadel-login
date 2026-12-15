@@ -1,0 +1,29 @@
+# ========================================
+# firstinstance.yaml - Zitadel Erst-Initialisierung
+# Legt die erste Organisation (= Mandant) + Admin an, statt des Default-Admins.
+# Wird NUR beim allerersten Start (leere DB) ausgewertet.
+# Weitere Mandanten (z. B. MANDANT_2) spaeter in der Console anlegen.
+# ========================================
+FirstInstance:
+  Org:
+    # Erster Mandant. Die Org-Domain wird daraus abgeleitet (klein, Leerzeichen -> '-')
+    # und an die ExternalDomain angehaengt -> ergibt den echten Login-Namen.
+    Name: 'IHR_PROJEKT'
+    Human:
+      UserName: 'admin'
+      FirstName: 'Max'
+      LastName: 'Mustermann'
+      Email:
+        # Vor dem Deploy auf die echte Admin-Adresse setzen.
+        Address: 'admin@example.com'
+        Verified: true
+      # Initiales Passwort (muss der Komplexitaets-Policy genuegen:
+      # Gross/Klein/Zahl/Sonderzeichen, min. 8 Zeichen). Wird beim 1. Login geaendert.
+      Password: 'CHANGE_ME_Init1!'
+      PasswordChangeRequired: true
+# ========================================
+# Hinweis SMTP/Mailversand:
+# SMTP gehoert NICHT hierher (FirstInstance), sondern unter DefaultInstance.
+# Wird ueber Env-Variablen (ZITADEL_DEFAULTINSTANCE_SMTPCONFIGURATION_*) in
+# docker-compose.yml gesetzt, Werte in der .env. Siehe README Abschnitt SMTP.
+# ========================================

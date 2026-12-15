@@ -11,7 +11,7 @@ services:
   zitadel:
     # Tag VOR dem Deploy gegen die aktuelle stable pruefen/pinnen:
     #   https://github.com/zitadel/zitadel/releases
-    image: ghcr.io/zitadel/zitadel:v2.71.9
+    image: ghcr.io/zitadel/zitadel:v4.22.0
     container_name: ${COMPOSE_PROJECT_NAME}
     # start-from-init: legt DB-Schema + erste Instanz an (idempotent bei vorhandener DB).
     # --tlsMode external: TLS macht Traefik, Zitadel erzeugt aber https-URLs.
